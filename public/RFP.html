@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RFPFlow — Converter</title><link rel="stylesheet" href="/style.css"></head><body><header><strong>RFPFlow / Converter</strong><a href="/">← Chat assistant</a></header><div class="wrap"><h1>Convert an RFP</h1><p class="muted">Extract text, tables, scanned pages and visible diagram details into Markdown using Gemini.</p><p><strong>Public workspace:</strong> Anyone can replace the active RFP for all visitors. Upload only documents you are authorized to share with Gemini and the public. Verify all numbers, page references and diagram descriptions before activation.</p><form id="convert"><div class="drop" id="drop"><label for="file">Drop a PDF here or choose a file</label><p><input id="file" type="file" accept=".pdf,application/pdf" required></p><small>Maximum 10 MB · 20 pages · 4 MB per extracted page</small></div><div class="actions"><button class="primary" id="go">Convert to Markdown</button></div></form><p id="status" role="status"></p><section id="result" hidden><h2>Review Markdown</h2><textarea id="md" rows="20" maxlength="120000" aria-label="Extracted Markdown"></textarea><div class="actions"><button id="download">Download .md</button><button class="primary" id="activate">Activate for everyone</button></div><small>Activation replaces the shared document. Previous chats remain readable but cannot receive new questions.</small></section></div>
+<script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);let draft=null;const status=s=>$('status').textContent=s;
+async function api(url,options){const r=await fetch(url,options);const data=await r.json().catch(()=>({detail:'Server returned an unexpected response ('+r.status+').'}));if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'Request failed');return data}
+$('drop').ondragover=e=>e.preventDefault();$('drop').ondrop=e=>{e.preventDefault();$('file').files=e.dataTransfer.files};
+$('convert').onsubmit=async e=>{
+  e.preventDefault();const f=$('file').files[0];if(!f)return;
+  $('go').disabled=true;$('activate').disabled=true;$('result').hidden=true;draft=null;
+  status('Preparing PDF pages locally…');
+  try{
+    if(f.size>10*1024*1024)throw Error('PDF exceeds 10 MB.');
+    if(!window.PDFLib)throw Error('PDF library failed to load. Reload the page.');
+    const doc=await PDFLib.PDFDocument.load(await f.arrayBuffer());
+    const count=doc.getPageCount();if(count<1||count>20)throw Error('PDF must contain 1–20 pages.');
+    const pages=[];
+    for(let i=0;i<count;i++){
+      const one=await PDFLib.PDFDocument.create();
+      const [copied]=await one.copyPages(doc,[i]);one.addPage(copied);
+      const bytes=await one.save();
+      if(bytes.byteLength>4*1024*1024)throw Error('Page '+(i+1)+' exceeds 4 MB after extraction. Compress the PDF first.');
+      pages.push(bytes);
+    }
+    const job=await api('/api/conversions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:f.name.slice(0,200),pages:count})});
+    let r;
+    for(let i=0;i<count;i++){
+      status('Extracting page '+(i+1)+' of '+count+' with Gemini…');
+      const data=new FormData();data.append('file',new Blob([pages[i]],{type:'application/pdf'}),'page.pdf');
+      r=await api('/api/conversions/'+job.id+'/pages/'+(i+1),{method:'POST',body:data});
+    }
+    if(!r.complete)throw Error('Conversion did not complete.');
+    draft=r.id;$('md').value=r.markdown;$('result').hidden=false;$('activate').disabled=false;
+    status('Conversion complete. Check the Markdown against the original PDF.');
+  }catch(e){status(e.message)}finally{$('go').disabled=false}
+};
+$('download').onclick=()=>{const url=URL.createObjectURL(new Blob([$('md').value],{type:'text/markdown'}));const a=document.createElement('a');a.href=url;a.download='RFP.md';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
+$('activate').onclick=async()=>{if(!draft||!confirm('Replace the active RFP for every visitor?'))return;$('activate').disabled=true;try{await api('/api/activate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({draft_id:draft,markdown:$('md').value})});draft=null;status('Activated. Open the chat assistant to ask questions.')}catch(e){status(e.message)}finally{$('activate').disabled= !draft}};
+</script></body></html>

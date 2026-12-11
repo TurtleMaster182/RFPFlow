@@ -2,16 +2,22 @@
 
 A ROSDC request-for-proposal reading guide, not a design solver. English only. Public PDF conversion and shared RFP activation; anonymous browser-specific chat history persists in PostgreSQL.
 
-## Deploy on Render
+## Deploy on Vercel (Hobby) with Neon
 
-1. Create a Gemini API key at https://aistudio.google.com/apikey (do not commit it).
-2. In Render, create a Blueprint from this repository's render.yaml. It provisions a web service and PostgreSQL database on paid plans; check prices before deploying.
-3. Enter GEMINI_API_KEY when prompted. The default GEMINI_MODEL is gemini-3.8-flash; change it if your project does not support that model.
-4. Open the service URL, visit /RFP.html, convert an authorized PDF, review the Markdown against the original and activate it. Open / to chat.
+For a personal, non-commercial project, select Vercel Hobby and Neon Free. Stay within provider quotas; this is not a guaranteed zero-cost service if paid plans or billing are enabled.
+
+1. Create a free PostgreSQL project at https://console.neon.tech/. In Connect, enable connection pooling and copy the connection string (including sslmode=require). Never publish it.
+2. Create a Gemini API key at https://aistudio.google.com/apikey.
+3. At https://vercel.com/new import TurtleMaster182/RFPFlow. Select FastAPI (or use automatic detection), root directory ./, and keep the standard build settings.
+4. Add DATABASE_URL (the pooled Neon connection string) and GEMINI_API_KEY as environment variables for Production. GEMINI_MODEL is optional (default gemini-3.8-flash; choose a supported Flash model if needed).
+5. Deploy. The database tables are initialized automatically at startup. Visit your deployment URL and /RFP.html to convert and activate a permitted RFP.
+6. Verify a chat, refresh, open it again, and test a separate browser to check session isolation.
+
+Vercel serves the two pages and CSS from public/. The browser uses pinned pdf-lib 1.17.1 from jsDelivr to split PDFs locally and sends one single-page PDF per API request. This stays below the normal 4.5 MB request limit. No file is sent directly to the CDN. Each page must be at most 4 MB after extraction; compress oversized scanned pages first. The converter shows progress; keep the browser open until it finishes. Incomplete jobs and unused drafts are purged after one day on subsequent conversion starts. The Vercel function timeout is configured for individual requests.
 
 ## Local development
 
-Python 3.12 and a PostgreSQL database are required. Install with `pip install -r requirements.txt`. Set DATABASE_URL (PostgreSQL connection string), GEMINI_API_KEY and optionally GEMINI_MODEL in your shell. Run `uvicorn app:app --reload`. Visit http://localhost:8000. Set COOKIE_SECURE=1 when serving HTTPS (Render sets it automatically). No API key goes into HTML.
+Python 3.12 and a PostgreSQL database are required. Install with `pip install -r requirements.txt`. Set DATABASE_URL (PostgreSQL connection string), GEMINI_API_KEY and optionally GEMINI_MODEL in your shell. Run `uvicorn app:app --reload`. Visit http://localhost:8000. Set COOKIE_SECURE=1 when serving HTTPS outside Vercel (automatically enabled on Vercel). No API key goes into HTML.
 
 ## Design
 
@@ -20,7 +26,7 @@ Python 3.12 and a PostgreSQL database are required. Install with `pip install -r
 - A new activation replaces the shared document for everyone. Existing chats are retained but are read-only if their RFP version is superseded. There is deliberately no admin gate. Anyone may replace the RFP; it is not an authoritative or tamper-proof competition service.
 - Anonymous sessions use random HttpOnly cookies; chat queries are scoped to their session. Clearing cookies loses access to past chats. The database retains history until chats are deleted or the operator removes it. No account or cross-device recovery.
 - Uploads and messages are bounded, with global and per-session daily API request quotas stored in PostgreSQL. These are abuse mitigations, not a monetary cap; configure Google Cloud quotas and billing controls separately. Public users can exhaust the shared quota or replace documents. Do not upload confidential material: PDFs and questions are sent to Gemini; activated Markdown is public.
-- Defaults: 10 MB PDF, 20 pages, 120,000 Markdown characters, 30 questions/session/day, 200 globally/day, 2 conversions/session/day, 80 converted pages globally/day. Environment settings can lower quotas. No external web search or design tools are enabled for the chatbot.
+- Defaults: 10 MB PDF, 20 pages, 4 MB per extracted page, 120,000 Markdown characters, 30 questions/session/day, 200 globally/day, 2 conversions/session/day, 80 converted pages globally/day. The server enforces these quotas in PostgreSQL. Adjust the quota calls in app.py if necessary. No external web search or design tools are enabled for the chatbot.
 
 ## Status
 
