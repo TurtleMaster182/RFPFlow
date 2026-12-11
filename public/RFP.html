@@ -22,12 +22,20 @@ $('convert').onsubmit=async e=>{
       if(bytes.byteLength>4*1024*1024)throw Error('Page '+(i+1)+' exceeds 4 MB after extraction. Compress the PDF first.');
       pages.push(bytes);
     }
-    const job=await api('/api/conversions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:f.name.slice(0,200),pages:count})});
+    const start=offer_resume=>api('/api/conversions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:f.name.slice(0,200),pages:count,offer_resume})});
+    let job=await start(true);
+    if(job.next_page>1&&!confirm('Resume '+f.name+' at page '+job.next_page+' of '+count+'?\n\nChoose OK only if this is the exact same PDF. Earlier pages will be kept. Choose Cancel to start a new conversion from page 1.')){
+      job=await start(false);
+    }
     let r;
-    for(let i=0;i<count;i++){
+    for(let i=(job.next_page||1)-1;i<count;i++){
       status('Extracting page '+(i+1)+' of '+count+' with Gemini…');
       const data=new FormData();data.append('file',new Blob([pages[i]],{type:'application/pdf'}),'page.pdf');
-      r=await api('/api/conversions/'+job.id+'/pages/'+(i+1),{method:'POST',body:data});
+      try{
+        r=await api('/api/conversions/'+job.id+'/pages/'+(i+1),{method:'POST',body:data});
+      }catch(error){
+        throw Error('Page '+(i+1)+' of '+count+': '+error.message+' To retry, select Convert to Markdown again with the same PDF.');
+      }
     }
     if(!r.complete)throw Error('Conversion did not complete.');
     draft=r.id;$('md').value=r.markdown;$('result').hidden=false;$('activate').disabled=false;

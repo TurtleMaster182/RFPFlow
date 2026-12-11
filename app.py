@@ -1,7 +1,9 @@
+import asyncio
+import logging
 import os, secrets, uuid, base64, json
 from pathlib import Path
 from contextlib import asynccontextmanager
-import fitz
+import pymupdf
 import httpx
 import psycopg
 from psycopg.rows import dict_row
@@ -10,7 +12,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).parent / "public"
-MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+MODEL = os.getenv("GEMINI_MODEL", "").strip().removeprefix("models/") or "gemini-3.8-flash"
+logger = logging.getLogger(__name__)
 MAX_MD = 120000
 MAX_PAGE_PDF = 4 * 1024 * 1024
 SECURE_COOKIE = os.getenv("VERCEL") == "1" or os.getenv("COOKIE_SECURE") == "1"
@@ -70,23 +73,79 @@ def quota(sid, kind, amount, personal, global_limit):
             if row["count"]>limit:
                 raise HTTPException(429,"Daily usage limit reached. Try tomorrow.")
 
-async def gemini(parts, instruction, tokens=8192):
-    key=os.getenv("GEMINI_API_KEY")
-    if not key:
-        raise HTTPException(503,"GEMINI_API_KEY is not configured.")
-    body={"system_instruction":{"parts":[{"text":instruction}]},"contents":[{"role":"user","parts":parts}],"generationConfig":{"temperature":0.1,"maxOutputTokens":tokens}}
+async def generate_content(client, key, body):
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
+    for attempt in range(3):
+        delay = 2 ** attempt
+        try:
+            response = await client.post(url, headers={"x-goog-api-key": key}, json=body)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if attempt == 2:
+                raise
+        else:
+            if response.status_code not in (500, 502, 503, 504) or attempt == 2:
+                return response
+            retry_after = response.headers.get("Retry-After")
+            if retry_after:
+                # Don't retry earlier than requested, or wait out a long outage here.
+                if not retry_after.isdigit() or int(retry_after) > 10:
+                    return response
+                delay = max(delay, int(retry_after))
+        logger.warning("Gemini temporarily unavailable. Retrying in %ds", delay)
+        await asyncio.sleep(delay)
+
+def gemini_text(response):
+    status = response.status_code
+    if status == 429:
+        raise HTTPException(429, "Gemini reached its rate or quota limit. Please try again later.")
+    if status in (401, 403):
+        raise HTTPException(503, "Gemini denied access. The site owner should check the API key and permissions.")
+    if status == 404:
+        raise HTTPException(503, "The configured Gemini model is unavailable. The site owner should check GEMINI_MODEL.")
+    if status == 413:
+        raise HTTPException(413, "The request is too large for Gemini. Reduce the input size.")
+    if status >= 500:
+        raise HTTPException(503, "Gemini is temporarily unavailable. Please try again shortly.")
+    if not response.is_success:
+        raise HTTPException(502, f"Gemini rejected the request (HTTP {status}).")
+
     try:
-        async with httpx.AsyncClient(timeout=100) as client:
-            response=await client.post("https://generativelanguage.googleapis.com/v1beta/models/"+MODEL+":generateContent",headers={"x-goog-api-key":key},json=body)
-        response.raise_for_status()
-        candidate=response.json()["candidates"][0]
-        if candidate.get("finishReason")!="STOP":
-            raise ValueError("Incomplete model response")
-        result="\n".join(p.get("text","") for p in candidate["content"]["parts"] if not p.get("thought"))
-        if not result.strip(): raise ValueError("Empty result")
-        return result
-    except (httpx.HTTPError,ValueError,KeyError,IndexError):
-        raise HTTPException(502,"Gemini could not complete the request. Check model availability, quota or document size.")
+        data = response.json()
+        if data.get("promptFeedback", {}).get("blockReason"):
+            raise HTTPException(422, "Gemini blocked this input. Review the content before retrying.")
+        candidate = data["candidates"][0]
+        reason = candidate.get("finishReason")
+        if reason == "MAX_TOKENS":
+            raise HTTPException(422, "Gemini reached its output limit. Try a smaller input.")
+        if reason in ("SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
+            raise HTTPException(422, "Gemini blocked the response. Review the content before retrying.")
+        if reason != "STOP":
+            raise HTTPException(502, "Gemini returned an incomplete response. Please retry.")
+        result = "\n".join(p.get("text", "") for p in candidate["content"]["parts"] if not p.get("thought"))
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        raise HTTPException(502, "Gemini returned an unexpected response. Please retry.") from None
+    if not result.strip():
+        raise HTTPException(502, "Gemini returned no text. Please retry.")
+    return result
+
+async def gemini(parts, instruction, tokens=8192):
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not key:
+        raise HTTPException(503, "GEMINI_API_KEY is not configured.")
+    body = {
+        "system_instruction": {"parts": [{"text": instruction}]},
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": tokens},
+    }
+    try:
+        # Bound all attempts together, leaving time for database work on Vercel.
+        async with asyncio.timeout(125), httpx.AsyncClient(timeout=httpx.Timeout(100, connect=10)) as client:
+            response = await generate_content(client, key, body)
+    except (TimeoutError, httpx.TimeoutException):
+        raise HTTPException(504, "Gemini took too long to respond. Please retry.") from None
+    except httpx.HTTPError:
+        raise HTTPException(503, "Could not connect to Gemini. Please retry shortly.") from None
+    return gemini_text(response)
 
 @app.get("/")
 @app.get("/index.html")
@@ -108,16 +167,27 @@ def active_rfp():
 class ConversionStart(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     pages: int = Field(ge=1, le=MAX_PAGES)
+    offer_resume: bool = False
 
 @app.post("/api/conversions")
 def begin_conversion(request: Request, body: ConversionStart):
     sid = request.state.sid
+    title = Path(body.title).name
+    if body.offer_resume:
+        with db() as c:
+            pending = c.execute("""
+                SELECT id, next_page FROM conversion_jobs
+                WHERE sid=%s AND title=%s AND page_count=%s AND created >= now() - interval '1 day'
+                ORDER BY created DESC LIMIT 1
+            """, (sid, title, body.pages)).fetchone()
+        if pending:
+            return pending
     quota(sid, "conversion", 1, 2, 20)
     job = uuid.uuid4()
     with db() as c:
         c.execute("DELETE FROM conversion_jobs WHERE created < now() - interval '1 day'")
         c.execute("DELETE FROM drafts WHERE created < now() - interval '1 day'")
-        c.execute("INSERT INTO conversion_jobs(id,sid,title,page_count) VALUES (%s,%s,%s,%s)", (job,sid,Path(body.title).name,body.pages))
+        c.execute("INSERT INTO conversion_jobs(id,sid,title,page_count) VALUES (%s,%s,%s,%s)", (job,sid,title,body.pages))
     return {"id": job}
 
 @app.post("/api/conversions/{job_id}/pages/{page}")
@@ -133,7 +203,7 @@ async def convert_page(request: Request, job_id: uuid.UUID, page: int, file: Upl
     if len(data) > MAX_PAGE_PDF or not data.startswith(b"%PDF-"):
         raise HTTPException(400, "Each PDF page must be a valid PDF of at most 4 MB.")
     try:
-        with fitz.open(stream=data, filetype="pdf") as doc:
+        with pymupdf.open(stream=data, filetype="pdf") as doc:
             if doc.needs_pass or len(doc) != 1:
                 raise ValueError("Expected one unencrypted page.")
     except Exception:

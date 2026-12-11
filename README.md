@@ -15,9 +15,17 @@ For a personal, non-commercial project, select Vercel Hobby and Neon Free. Stay 
 
 Vercel serves the two pages and CSS from public/. The browser uses pinned pdf-lib 1.17.1 from jsDelivr to split PDFs locally and sends one single-page PDF per API request. This stays below the normal 4.5 MB request limit. No file is sent directly to the CDN. Each page must be at most 4 MB after extraction; compress oversized scanned pages first. The converter shows progress; keep the browser open until it finishes. Incomplete jobs and unused drafts are purged after one day on subsequent conversion starts. The Vercel function timeout is configured for individual requests.
 
+## Interrupted conversions
+
+RFPFlow retries temporary Gemini server and connection failures up to twice. If a conversion still stops, select the same PDF in the same browser and click **Convert to Markdown** again within 24 hours of starting. Confirm the resume prompt only for the exact same document. RFPFlow matches the filename and page count in your browser session and keeps previously extracted pages.
+
+Resuming uses no additional conversion start. Each manual page submission counts toward the daily page limit, including failed submissions. Automatic retries share the same page submission but can count separately toward Gemini usage.
+
 ## Local development
 
 Python 3.12 and a PostgreSQL database are required. Install with `pip install -r requirements.txt`. Set DATABASE_URL (PostgreSQL connection string), GEMINI_API_KEY and optionally GEMINI_MODEL in your shell. Run `uvicorn app:app --reload`. Visit http://localhost:8000. Set COOKIE_SECURE=1 when serving HTTPS outside Vercel (automatically enabled on Vercel). No API key goes into HTML.
+
+Run `python -m unittest discover -s tests` to test Gemini responses and conversion retries without live credentials.
 
 ## Design
 
