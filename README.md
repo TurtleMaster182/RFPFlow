@@ -9,7 +9,7 @@ For a personal, non-commercial project, select Vercel Hobby and Neon Free. Stay 
 1. Create a free PostgreSQL project at https://console.neon.tech/. In Connect, enable connection pooling and copy the connection string (including sslmode=require). Never publish it.
 2. Create a Gemini API key at https://aistudio.google.com/apikey.
 3. At https://vercel.com/new import TurtleMaster182/RFPFlow. Select FastAPI (or use automatic detection), root directory ./, and keep the standard build settings.
-4. Add DATABASE_URL (the pooled Neon connection string) and GEMINI_API_KEY as environment variables for Production. GEMINI_MODEL is optional (default gemini-3.8-flash; choose a supported Flash model if needed).
+4. Add DATABASE_URL (the pooled Neon connection string) and GEMINI_API_KEY as environment variables for Production. PDF conversion defaults to `gemini-3.5-flash-lite` and chat defaults to `gemini-3.8-flash`. Set GEMINI_MODEL only to override both with a model that supports PDFs and text.
 5. Deploy. The database tables are initialized automatically at startup. Visit your deployment URL and /RFP.html to convert and activate a permitted RFP.
 6. Verify a chat, refresh, open it again, and test a separate browser to check session isolation.
 

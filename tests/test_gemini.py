@@ -24,11 +24,17 @@ class GeminiTests(unittest.IsolatedAsyncioTestCase):
     async def test_unavailable_then_success_resends_same_page(self):
         self.post.side_effect = [httpx.Response(503, headers={"Retry-After": "3"}), answer()]
         parts = [{"inline_data": {"mime_type": "application/pdf", "data": "JVBERi0="}}]
-        self.assertEqual(await app.gemini(parts, "Transcribe"), "Transcribed")
+        self.assertEqual(await app.gemini(parts, "Transcribe", model=app.PDF_MODEL), "Transcribed")
         self.sleep.assert_awaited_once_with(3)
         first, retry = self.post.await_args_list
         self.assertEqual(first, retry)
+        self.assertTrue(first.args[0].endswith(f"/{app.PDF_MODEL}:generateContent"))
         self.assertEqual(first.kwargs["json"]["contents"][0]["parts"], parts)
+
+    async def test_timeout_after_outage_can_recover(self):
+        self.post.side_effect = [httpx.Response(503), httpx.ReadTimeout("slow"), answer()]
+        self.assertEqual(await app.gemini([], "Transcribe", model=app.PDF_MODEL), "Transcribed")
+        self.assertEqual(self.post.await_count, 3)
 
     async def test_outage_stops_after_three_attempts(self):
         self.post.return_value = httpx.Response(503)
@@ -41,6 +47,7 @@ class GeminiTests(unittest.IsolatedAsyncioTestCase):
     async def test_connection_failure_then_success(self):
         self.post.side_effect = [httpx.ConnectError("unavailable"), answer()]
         self.assertEqual(await app.gemini([], "Answer", 4096), "Transcribed")
+        self.assertTrue(self.post.await_args.args[0].endswith(f"/{app.CHAT_MODEL}:generateContent"))
         self.assertEqual(self.post.await_args.kwargs["json"]["generationConfig"]["maxOutputTokens"], 4096)
 
     async def test_no_retry_for_quota_configuration_errors_or_long_delays(self):
