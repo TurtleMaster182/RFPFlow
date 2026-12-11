@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: rfpflow
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: DATABASE_URL
+        fromDatabase:
+          name: rfpflow-db
+          property: connectionString
+      - key: COOKIE_SECURE
+        value: "1"
+databases:
+  - name: rfpflow-db
+    plan: basic-256mb
